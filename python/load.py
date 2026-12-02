@@ -1,46 +1,159 @@
+from datetime import datetime
 import mysql.connector
-from extract import DB_CONFIG
+from extract import WAREHOUSE_DB_CONFIG
 
-def load_to_warehouse(df_students, df_payments):
-    """Nạp dữ liệu sạch vào DB tổng hợp với chính sách UPSERT (chống trùng khi chạy lại)"""
-    conn = mysql.connector.connect(**DB_CONFIG)
+
+def load_to_warehouse(
+    df_students,
+    df_payments,
+    df_rejects,
+    students_read=0,
+    payments_read=0,
+):
+    """Nạp dữ liệu sạch vào student_warehouse (UPSERT) và ghi nhật ký etl_runs / etl_rejects."""
+    conn = mysql.connector.connect(**WAREHOUSE_DB_CONFIG)
     cursor = conn.cursor()
 
-    # 1. Nạp bảng tổng hợp sinh viên (Khóa chính: ma_sv)
-    sql_sv = """
-        INSERT INTO kho_sinh_vien_tong_hop (ma_sv, ho_ten, ngay_sinh, email, tong_hoc_phi_da_dong)
+    start_time = datetime.now()
+    cursor.execute(
+        """
+        INSERT INTO etl_runs (
+            pipeline_name, start_time, run_status,
+            students_read, payments_read
+        )
         VALUES (%s, %s, %s, %s, %s)
-        ON DUPLICATE KEY UPDATE
-            ho_ten = VALUES(ho_ten),
-            ngay_sinh = VALUES(ngay_sinh),
-            email = VALUES(email),
-            tong_hoc_phi_da_dong = VALUES(tong_hoc_phi_da_dong),
-            ngay_cap_nhat = CURRENT_TIMESTAMP
-    """
-    sv_records = [
-        (r["ma_sv"], r["ho_ten"], r["ngay_sinh"], r["email"], float(r["tong_hoc_phi_da_dong"]))
-        for _, r in df_students.iterrows()
-    ]
-    if sv_records:
-        cursor.executemany(sql_sv, sv_records)
-
-    # 2. Nạp bảng chi tiết thanh toán sạch (Khóa chính: ma_giao_dich)
-    sql_tt = """
-        INSERT INTO kho_thanh_toan_sach (ma_giao_dich, ma_sv, so_tien, ngay_thanh_toan, trang_thai)
-        VALUES (%s, %s, %s, %s, %s)
-        ON DUPLICATE KEY UPDATE
-            so_tien = VALUES(so_tien),
-            ngay_thanh_toan = VALUES(ngay_thanh_toan),
-            trang_thai = VALUES(trang_thai)
-    """
-    tt_records = [
-        (r["ma_giao_dich"], r["ma_sv"], float(r["so_tien"]), r["ngay_thanh_toan"], r["trang_thai"])
-        for _, r in df_payments.iterrows()
-    ]
-    if tt_records:
-        cursor.executemany(sql_tt, tt_records)
-
+        """,
+        ("student_payment_etl", start_time, "RUNNING", students_read, payments_read),
+    )
+    run_id = cursor.lastrowid
     conn.commit()
-    print(f"[LOAD] Đã nạp/cập nhật {len(sv_records)} sinh viên và {len(tt_records)} giao dịch vào MySQL.")
-    cursor.close()
-    conn.close()
+
+    try:
+        # 1. UPSERT bảng students
+        sql_students = """
+            INSERT INTO students (
+                student_id, full_name, date_of_birth, gender,
+                email, phone, address, major, enrollment_date, source_file
+            )
+            VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s)
+            ON DUPLICATE KEY UPDATE
+                full_name = VALUES(full_name),
+                date_of_birth = VALUES(date_of_birth),
+                gender = VALUES(gender),
+                email = VALUES(email),
+                phone = VALUES(phone),
+                address = VALUES(address),
+                major = VALUES(major),
+                enrollment_date = VALUES(enrollment_date),
+                source_file = VALUES(source_file),
+                updated_at = CURRENT_TIMESTAMP
+        """
+        student_records = [
+            (
+                r["student_id"],
+                r["full_name"],
+                r["date_of_birth"],
+                r["gender"],
+                r["email"],
+                r["phone"],
+                r["address"],
+                r["major"],
+                r["enrollment_date"],
+                r["source_file"],
+            )
+            for _, r in df_students.iterrows()
+        ]
+        if student_records:
+            cursor.executemany(sql_students, student_records)
+
+        # 2. UPSERT bảng payments
+        sql_payments = """
+            INSERT INTO payments (
+                transaction_id, student_id, amount, payment_date,
+                payment_method, payment_status, description
+            )
+            VALUES (%s, %s, %s, %s, %s, %s, %s)
+            ON DUPLICATE KEY UPDATE
+                student_id = VALUES(student_id),
+                amount = VALUES(amount),
+                payment_date = VALUES(payment_date),
+                payment_method = VALUES(payment_method),
+                payment_status = VALUES(payment_status),
+                description = VALUES(description)
+        """
+        payment_records = [
+            (
+                r["transaction_id"],
+                r["student_id"],
+                float(r["amount"]),
+                r["payment_date"],
+                r["payment_method"],
+                r["payment_status"],
+                r["description"],
+            )
+            for _, r in df_payments.iterrows()
+        ]
+        if payment_records:
+            cursor.executemany(sql_payments, payment_records)
+
+        # 3. Ghi bảng etl_rejects
+        sql_rejects = """
+            INSERT INTO etl_rejects (
+                run_id, source_name, source_record_id, reject_reason, raw_data
+            )
+            VALUES (%s, %s, %s, %s, %s)
+        """
+        reject_records = [
+            (
+                run_id,
+                r["source_name"],
+                r["source_record_id"],
+                r["reject_reason"],
+                r["raw_data"],
+            )
+            for _, r in df_rejects.iterrows()
+        ]
+        if reject_records:
+            cursor.executemany(sql_rejects, reject_records)
+
+        # 4. Cập nhật kết quả vào etl_runs
+        cursor.execute(
+            """
+            UPDATE etl_runs
+            SET end_time = %s,
+                run_status = %s,
+                students_inserted = %s,
+                payments_loaded = %s,
+                records_rejected = %s
+            WHERE run_id = %s
+            """,
+            (
+                datetime.now(),
+                "SUCCESS",
+                len(student_records),
+                len(payment_records),
+                len(reject_records),
+                run_id,
+            ),
+        )
+        conn.commit()
+        print(
+            f"[LOAD] Run #{run_id} thành công: "
+            f"{len(student_records)} sinh viên, {len(payment_records)} giao dịch, "
+            f"{len(reject_records)} bản ghi loại bỏ."
+        )
+    except Exception as exc:
+        conn.rollback()
+        cursor.execute(
+            """
+            UPDATE etl_runs
+            SET end_time = %s, run_status = %s, error_message = %s
+            WHERE run_id = %s
+            """,
+            (datetime.now(), "FAILED", str(exc), run_id),
+        )
+        conn.commit()
+        raise
+    finally:
+        cursor.close()
+        conn.close()

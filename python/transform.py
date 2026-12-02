@@ -1,162 +1,227 @@
-import pandas as pd
+import json
 import re
 from pathlib import Path
+import pandas as pd
 
 BASE_DIR = Path(__file__).resolve().parent.parent
 OUTPUT_DIR = BASE_DIR / "output"
 
-def chuan_hoa_ngay(val):
-    """Chuyển đổi nhiều định dạng ngày (dd/mm/yyyy, dd-mm-yyyy, yyyy/mm/dd) về YYYY-MM-DD"""
-    if pd.isna(val) or str(val).strip() == "":
+
+def _get_col(row, *candidates):
+    """Lấy giá trị đầu tiên tồn tại và không rỗng trong danh sách tên cột ứng viên."""
+    for col in candidates:
+        if col in row and not pd.isna(row[col]):
+            val = str(row[col]).strip()
+            if val != "" and val.lower() != "nan":
+                return val
+    return None
+
+
+def chuan_hoa_ngay(val, with_time=False):
+    """Chuẩn hóa nhiều định dạng ngày về YYYY-MM-DD (hoặc YYYY-MM-DD HH:MM:SS)."""
+    if val is None or pd.isna(val) or str(val).strip() == "":
         return None
-    s = str(val).strip()
-    dt = pd.to_datetime(s, dayfirst=True, errors="coerce")
+    dt = pd.to_datetime(str(val).strip(), dayfirst=True, errors="coerce")
     if pd.isna(dt):
         return None
-    return dt.strftime("%Y-%m-%d")
+    return dt.strftime("%Y-%m-%d %H:%M:%S" if with_time else "%Y-%m-%d")
+
+
+def _make_reject(source_name, record_id, reason, row):
+    raw_dict = {
+        k: (None if pd.isna(v) else str(v))
+        for k, v in row.to_dict().items()
+    }
+    return {
+        "source_name": source_name,
+        "source_record_id": record_id,
+        "reject_reason": reason,
+        "raw_data": json.dumps(raw_dict, ensure_ascii=False),
+    }
+
 
 def transform_data(df_sv: pd.DataFrame, df_tt: pd.DataFrame):
+    """Làm sạch, chuẩn hóa và ánh xạ dữ liệu khớp với schema của student_warehouse."""
     OUTPUT_DIR.mkdir(parents=True, exist_ok=True)
     rejected_list = []
     valid_students = []
-    seen_ma_sv = set()
+    seen_student_ids = set()
+    seen_emails = set()
 
-    # 1. Làm sạch & kiểm tra bảng Sinh Viên
+    # 1. Làm sạch & ánh xạ bảng students
     for idx, row in df_sv.iterrows():
-        raw_ma_sv = "" if pd.isna(row.get("ma_sv")) else str(row.get("ma_sv")).strip().upper()
-        raw_ho_ten = "" if pd.isna(row.get("ho_ten")) else " ".join(str(row.get("ho_ten")).split()).title()
-        raw_ngay_sinh = row.get("ngay_sinh")
-        raw_email = "" if pd.isna(row.get("email")) else str(row.get("email")).strip().lower()
+        raw_id = _get_col(row, "student_id", "ma_sv")
+        raw_name = _get_col(row, "full_name", "ho_ten")
+        student_id = raw_id.upper() if raw_id else ""
+        full_name = " ".join(raw_name.split()).title() if raw_name else ""
 
-        # Kiểm tra thiếu khóa định danh hoặc họ tên
-        if not raw_ma_sv or not raw_ho_ten:
-            rejected_list.append({
-                "nguon": "sinh_vien.csv",
-                "ma_dinh_danh": raw_ma_sv or f"ROW_{idx+2}",
-                "du_lieu_goc": str(row.to_dict()),
-                "ly_do_loai": "Thiếu mã sinh viên hoặc họ tên"
-            })
+        if not student_id or not full_name:
+            rejected_list.append(
+                _make_reject(
+                    "sinh_vien.csv",
+                    student_id or f"ROW_{idx + 2}",
+                    "Thiếu student_id (ma_sv) hoặc full_name (ho_ten)",
+                    row,
+                )
+            )
             continue
 
-        # Kiểm tra định dạng mã SV (ví dụ: B24DCCC001)
-        if not re.match(r"^[A-Z0-9]{6,15}$", raw_ma_sv):
-            rejected_list.append({
-                "nguon": "sinh_vien.csv",
-                "ma_dinh_danh": raw_ma_sv,
-                "du_lieu_goc": str(row.to_dict()),
-                "ly_do_loai": "Mã sinh viên chứa ký tự đặc biệt hoặc sai độ dài"
-            })
+        if not re.match(r"^[A-Z0-9]{4,50}$", student_id):
+            rejected_list.append(
+                _make_reject(
+                    "sinh_vien.csv",
+                    student_id,
+                    "student_id chứa ký tự đặc biệt hoặc sai độ dài",
+                    row,
+                )
+            )
             continue
 
-        # Kiểm tra trùng lặp mã sinh viên trong cùng nguồn
-        if raw_ma_sv in seen_ma_sv:
-            rejected_list.append({
-                "nguon": "sinh_vien.csv",
-                "ma_dinh_danh": raw_ma_sv,
-                "du_lieu_goc": str(row.to_dict()),
-                "ly_do_loai": "Trùng lặp mã sinh viên (Duplicate)"
-            })
+        if student_id in seen_student_ids:
+            rejected_list.append(
+                _make_reject(
+                    "sinh_vien.csv",
+                    student_id,
+                    "Trùng lặp student_id (Duplicate)",
+                    row,
+                )
+            )
             continue
 
-        # Chuẩn hóa ngày sinh
-        ngay_sinh_chuan = chuan_hoa_ngay(raw_ngay_sinh)
-        if not ngay_sinh_chuan:
-            rejected_list.append({
-                "nguon": "sinh_vien.csv",
-                "ma_dinh_danh": raw_ma_sv,
-                "du_lieu_goc": str(row.to_dict()),
-                "ly_do_loai": f"Sai định dạng ngày sinh: {raw_ngay_sinh}"
-            })
+        raw_dob = _get_col(row, "date_of_birth", "ngay_sinh")
+        dob = chuan_hoa_ngay(raw_dob)
+        if raw_dob and not dob:
+            rejected_list.append(
+                _make_reject(
+                    "sinh_vien.csv",
+                    student_id,
+                    f"Sai định dạng ngày sinh: {raw_dob}",
+                    row,
+                )
+            )
             continue
 
-        # Kiểm tra email hợp lệ cơ bản
-        if not re.match(r"^[\w\.-]+@[\w\.-]+\.\w+$", raw_email):
-            rejected_list.append({
-                "nguon": "sinh_vien.csv",
-                "ma_dinh_danh": raw_ma_sv,
-                "du_lieu_goc": str(row.to_dict()),
-                "ly_do_loai": f"Email không hợp lệ: {raw_email}"
-            })
-            continue
+        raw_email = _get_col(row, "email")
+        email = raw_email.lower() if raw_email else None
+        if email:
+            if not re.match(r"^[\w\.-]+@[\w\.-]+\.\w+$", email):
+                rejected_list.append(
+                    _make_reject(
+                        "sinh_vien.csv",
+                        student_id,
+                        f"Email không hợp lệ: {email}",
+                        row,
+                    )
+                )
+                continue
+            if email in seen_emails:
+                rejected_list.append(
+                    _make_reject(
+                        "sinh_vien.csv",
+                        student_id,
+                        f"Trùng lặp email: {email}",
+                        row,
+                    )
+                )
+                continue
+            seen_emails.add(email)
 
-        seen_ma_sv.add(raw_ma_sv)
-        valid_students.append({
-            "ma_sv": raw_ma_sv,
-            "ho_ten": raw_ho_ten,
-            "ngay_sinh": ngay_sinh_chuan,
-            "email": raw_email
-        })
+        raw_enroll = _get_col(row, "enrollment_date", "ngay_nhap_hoc")
+        enrollment_date = chuan_hoa_ngay(raw_enroll)
+
+        seen_student_ids.add(student_id)
+        valid_students.append(
+            {
+                "student_id": student_id,
+                "full_name": full_name,
+                "date_of_birth": dob,
+                "gender": _get_col(row, "gender", "gioi_tinh"),
+                "email": email,
+                "phone": _get_col(row, "phone", "so_dien_thoai", "sdt"),
+                "address": _get_col(row, "address", "dia_chi"),
+                "major": _get_col(row, "major", "nganh_hoc", "nganh"),
+                "enrollment_date": enrollment_date,
+                "source_file": "sinh_vien.csv",
+            }
+        )
 
     df_clean_sv = pd.DataFrame(valid_students)
 
-    # 2. Làm sạch bảng Thanh Toán từ MySQL
+    # 2. Làm sạch & ánh xạ bảng payments từ payment_source.payment_transactions
     valid_payments = []
-    seen_gd = set()
+    seen_tx_ids = set()
     for idx, row in df_tt.iterrows():
-        ma_gd = str(row.get("ma_giao_dich", "")).strip().upper()
-        ma_sv = str(row.get("ma_sv", "")).strip().upper()
-        ngay_tt = chuan_hoa_ngay(row.get("ngay_thanh_toan"))
+        tx_id = (_get_col(row, "transaction_id", "ma_giao_dich") or "").upper()
+        student_id = (_get_col(row, "student_id", "ma_sv") or "").upper()
+        payment_date = chuan_hoa_ngay(
+            _get_col(row, "payment_date", "ngay_thanh_toan"), with_time=True
+        )
 
         try:
-            so_tien = float(row.get("so_tien", 0))
+            amount = float(_get_col(row, "amount", "so_tien") or -1)
         except (ValueError, TypeError):
-            so_tien = -1
+            amount = -1
 
-        if not ma_gd or ma_gd in seen_gd:
-            rejected_list.append({
-                "nguon": "nguon_thanh_toan",
-                "ma_dinh_danh": ma_gd or f"DB_ROW_{idx+1}",
-                "du_lieu_goc": str(row.to_dict()),
-                "ly_do_loai": "Thiếu hoặc trùng mã giao dịch"
-            })
+        if not tx_id or tx_id in seen_tx_ids:
+            rejected_list.append(
+                _make_reject(
+                    "payment_transactions",
+                    tx_id or f"DB_ROW_{idx + 1}",
+                    "Thiếu hoặc trùng transaction_id",
+                    row,
+                )
+            )
             continue
 
-        if so_tien <= 0 or not ngay_tt:
-            rejected_list.append({
-                "nguon": "nguon_thanh_toan",
-                "ma_dinh_danh": ma_gd,
-                "du_lieu_goc": str(row.to_dict()),
-                "ly_do_loai": "Số tiền <= 0 hoặc sai ngày thanh toán"
-            })
+        if amount < 0 or not payment_date:
+            rejected_list.append(
+                _make_reject(
+                    "payment_transactions",
+                    tx_id,
+                    "Số tiền < 0 hoặc sai payment_date",
+                    row,
+                )
+            )
             continue
 
-        if ma_sv not in seen_ma_sv:
-            rejected_list.append({
-                "nguon": "nguon_thanh_toan",
-                "ma_dinh_danh": ma_gd,
-                "du_lieu_goc": str(row.to_dict()),
-                "ly_do_loai": f"Không tìm thấy sinh viên hợp lệ có mã {ma_sv}"
-            })
+        if student_id not in seen_student_ids:
+            rejected_list.append(
+                _make_reject(
+                    "payment_transactions",
+                    tx_id,
+                    f"Không tìm thấy sinh viên hợp lệ có student_id={student_id}",
+                    row,
+                )
+            )
             continue
 
-        seen_gd.add(ma_gd)
-        valid_payments.append({
-            "ma_giao_dich": ma_gd,
-            "ma_sv": ma_sv,
-            "so_tien": so_tien,
-            "ngay_thanh_toan": ngay_tt,
-            "trang_thai": str(row.get("trang_thai", "DA_THANH_TOAN")).strip().upper()
-        })
+        seen_tx_ids.add(tx_id)
+        valid_payments.append(
+            {
+                "transaction_id": tx_id,
+                "student_id": student_id,
+                "amount": round(amount, 2),
+                "payment_date": payment_date,
+                "payment_method": _get_col(row, "payment_method", "phuong_thuc"),
+                "payment_status": (
+                    _get_col(row, "payment_status", "trang_thai") or "COMPLETED"
+                ).upper(),
+                "description": _get_col(row, "description", "mo_ta"),
+            }
+        )
 
     df_clean_tt = pd.DataFrame(valid_payments)
-
-    # 3. Data Mapping: Tổng hợp thông tin sinh viên + tổng học phí đã đóng để xuất clean_students.csv
-    if not df_clean_tt.empty:
-        tong_tien_df = df_clean_tt.groupby("ma_sv", as_index=False)["so_tien"].sum()
-        tong_tien_df.rename(columns={"so_tien": "tong_hoc_phi_da_dong"}, inplace=True)
-        df_merged = pd.merge(df_clean_sv, tong_tien_df, on="ma_sv", how="left")
-        df_merged["tong_hoc_phi_da_dong"] = df_merged["tong_hoc_phi_da_dong"].fillna(0)
-    else:
-        df_merged = df_clean_sv.copy()
-        df_merged["tong_hoc_phi_da_dong"] = 0
-
     df_rejected = pd.DataFrame(rejected_list)
 
-    # Lưu kết quả trung gian ra thư mục output/
-    df_merged.to_csv(OUTPUT_DIR / "clean_students.csv", index=False, encoding="utf-8-sig")
+    # Xuất kết quả trung gian ra thư mục output/
+    df_clean_sv.to_csv(OUTPUT_DIR / "clean_students.csv", index=False, encoding="utf-8-sig")
     df_rejected.to_csv(OUTPUT_DIR / "rejected_records.csv", index=False, encoding="utf-8-sig")
 
-    print(f"[TRANSFORM] Hợp lệ: {len(df_merged)} sinh viên, {len(df_clean_tt)} giao dịch.")
-    print(f"[TRANSFORM] Đã loại bỏ: {len(df_rejected)} bản ghi lỗi/trùng (lưu tại output/rejected_records.csv)")
+    print(
+        f"[TRANSFORM] Hợp lệ: {len(df_clean_sv)} sinh viên, {len(df_clean_tt)} giao dịch."
+    )
+    print(
+        f"[TRANSFORM] Đã loại bỏ: {len(df_rejected)} bản ghi lỗi/trùng (lưu tại output/rejected_records.csv)"
+    )
 
-    return df_merged, df_clean_tt
+    return df_clean_sv, df_clean_tt, df_rejected
