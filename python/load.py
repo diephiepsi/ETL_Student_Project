@@ -1,6 +1,14 @@
 from datetime import datetime
+import pandas as pd
 import mysql.connector
 from extract import WAREHOUSE_DB_CONFIG
+
+
+def _clean_val(val):
+    """Chuyển NaN/NaT/pd.NA sang None để MySQL hiểu là NULL."""
+    if val is None or pd.isna(val):
+        return None
+    return val
 
 
 def load_to_warehouse(
@@ -49,17 +57,20 @@ def load_to_warehouse(
                 updated_at = CURRENT_TIMESTAMP
         """
         student_records = [
-            (
-                r["student_id"],
-                r["full_name"],
-                r["date_of_birth"],
-                r["gender"],
-                r["email"],
-                r["phone"],
-                r["address"],
-                r["major"],
-                r["enrollment_date"],
-                r["source_file"],
+            tuple(
+                _clean_val(r[col])
+                for col in (
+                    "student_id",
+                    "full_name",
+                    "date_of_birth",
+                    "gender",
+                    "email",
+                    "phone",
+                    "address",
+                    "major",
+                    "enrollment_date",
+                    "source_file",
+                )
             )
             for _, r in df_students.iterrows()
         ]
@@ -83,13 +94,13 @@ def load_to_warehouse(
         """
         payment_records = [
             (
-                r["transaction_id"],
-                r["student_id"],
+                _clean_val(r["transaction_id"]),
+                _clean_val(r["student_id"]),
                 float(r["amount"]),
-                r["payment_date"],
-                r["payment_method"],
-                r["payment_status"],
-                r["description"],
+                _clean_val(r["payment_date"]),
+                _clean_val(r["payment_method"]),
+                _clean_val(r["payment_status"]),
+                _clean_val(r["description"]),
             )
             for _, r in df_payments.iterrows()
         ]
@@ -106,10 +117,10 @@ def load_to_warehouse(
         reject_records = [
             (
                 run_id,
-                r["source_name"],
-                r["source_record_id"],
-                r["reject_reason"],
-                r["raw_data"],
+                _clean_val(r["source_name"]),
+                _clean_val(r["source_record_id"]),
+                _clean_val(r["reject_reason"]),
+                _clean_val(r["raw_data"]),
             )
             for _, r in df_rejects.iterrows()
         ]
