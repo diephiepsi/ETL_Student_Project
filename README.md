@@ -21,7 +21,10 @@ ETL_Student_Project/
 │   ├── 02_create_warehouse_database.sql # Tạo DB đích student_warehouse và các bảng lưu trữ
 │   └── 03_test_queries.sql              # Các câu truy vấn kiểm thử, đối soát & log ETL
 ├── output/
+│   ├── extracted_students.csv           # Bản chụp dữ liệu sinh viên ngay sau bước Extract
+│   ├── extracted_payments.csv           # Bản chụp dữ liệu giao dịch ngay sau bước Extract
 │   ├── clean_students.csv               # Kết quả dữ liệu sinh viên sạch sau bước Transform
+│   ├── clean_payments.csv               # Kết quả giao dịch sạch sau bước Transform
 │   └── rejected_records.csv             # Nhật ký các bản ghi lỗi/trùng bị loại kèm lý do
 └── README.md                            # Tài liệu hướng dẫn cài đặt và vận hành
 ```
@@ -51,10 +54,10 @@ Kiểm tra và cập nhật thông tin đăng nhập MySQL (`host`, `user`, `pas
 Thực hiện đúng theo 4 bước tuần tự dưới đây:
 
 ### Bước 1: Khởi tạo cơ sở dữ liệu nguồn (`payment_source`)
-Chạy file `sql/01_create_source_database.sql` trên MySQL Server để tạo database nguồn `payment_source`, bảng `payment_transactions` và nạp sẵn các giao dịch mẫu.
+Chạy file `sql/TV2_SQL_files/01_create_source_database.sql` trên MySQL Server để tạo database nguồn `payment_source`, bảng `payment_transactions` và nạp sẵn các giao dịch mẫu.
 
 ### Bước 2: Khởi tạo cơ sở dữ liệu đích (`student_warehouse`)
-Chạy file `sql/02_create_warehouse_database.sql` trên MySQL Server để tạo Data Warehouse `student_warehouse` cùng 4 bảng lưu trữ dữ liệu tổng hợp và nhật ký vận hành.
+Chạy file `sql/TV2_SQL_files/02_create_warehouse_database.sql` trên MySQL Server để tạo Data Warehouse `student_warehouse` cùng 4 bảng lưu trữ dữ liệu tổng hợp và nhật ký vận hành. File này chạy lại an toàn: nếu bảng `students` cũ chưa có cột `class_name` thì tự động thêm vào.
 
 ### Bước 3: Chạy chương trình Python ETL
 Tại cửa sổ Terminal ở thư mục gốc `ETL_Student_Project/`, thực thi lệnh:
@@ -63,12 +66,12 @@ Tại cửa sổ Terminal ở thư mục gốc `ETL_Student_Project/`, thực th
 python python/main.py
 ```
 
-- **Extract:** Đọc dữ liệu từ `data/sinh_vien.csv` và bảng `payment_transactions` trong `payment_source`.
-- **Transform:** Chuẩn hóa mã sinh viên (`B24DCCC...`), chuẩn hóa ngày tháng về `YYYY-MM-DD`, loại bỏ bản ghi sai định dạng/trùng lặp ra file `output/rejected_records.csv` và xuất dữ liệu sạch ra `output/clean_students.csv`.
+- **Extract:** Đọc dữ liệu từ `data/sinh_vien.csv` và bảng `payment_transactions` trong `payment_source`, lưu bản chụp vào `output/extracted_*.csv`.
+- **Transform:** Chuẩn hóa mã sinh viên (`B24DCCC...`), chuẩn hóa ngày tháng về `YYYY-MM-DD`, loại bỏ bản ghi sai định dạng/trùng lặp ra file `output/rejected_records.csv` và xuất dữ liệu sạch ra `output/clean_students.csv`, `output/clean_payments.csv`.
 - **Load:** Nạp dữ liệu sạch vào `student_warehouse` bằng cơ chế `INSERT ... ON DUPLICATE KEY UPDATE` (UPSERT).
 
 ### Bước 4: Kiểm thử và đối soát dữ liệu
-Chạy file `sql/03_test_queries.sql` trên MySQL để kiểm tra:
+Chạy file `sql/TV2_SQL_files/03_validation_queries.sql` trên MySQL để kiểm tra:
 - Dữ liệu tổng hợp trong `student_warehouse`.
 - Danh sách bản ghi trùng lặp, bản ghi bị loại và lịch sử chạy ETL.
 
@@ -80,4 +83,4 @@ Chạy file `sql/03_test_queries.sql` trên MySQL để kiểm tra:
 
 1. Chạy lệnh `python python/main.py` lần thứ nhất và ghi nhận tổng số bản ghi trong `student_warehouse`.
 2. Tiếp tục chạy lại `python python/main.py` lần thứ hai và lần thứ ba với cùng bộ dữ liệu đầu vào.
-3. Chạy lại truy vấn kiểm tra trong `sql/03_test_queries.sql`: tổng số bản ghi được giữ nguyên, hệ thống chỉ cập nhật thời gian (`updated_at`) hoặc giá trị mới thay vì tạo thêm dòng trùng.
+3. Chạy lại truy vấn kiểm tra trong `sql/TV2_SQL_files/03_validation_queries.sql`: tổng số bản ghi được giữ nguyên, hệ thống chỉ cập nhật thời gian (`updated_at`) hoặc giá trị mới thay vì tạo thêm dòng trùng.

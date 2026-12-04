@@ -9,8 +9,9 @@ USE student_warehouse;
 CREATE TABLE IF NOT EXISTS students (
     student_id       VARCHAR(50)  NOT NULL,
     full_name        VARCHAR(150) NOT NULL,
-    date_of_birth    DATE         NULL,
+    date_of_birth    DATE         NOT NULL,
     gender           VARCHAR(20)  NULL,
+    class_name       VARCHAR(30)  NULL,
     email            VARCHAR(150) NULL,
     phone            VARCHAR(30)  NULL,
     address          VARCHAR(255) NULL,
@@ -23,8 +24,21 @@ CREATE TABLE IF NOT EXISTS students (
     PRIMARY KEY (student_id),
     UNIQUE KEY uq_students_email (email),
     INDEX idx_students_name (full_name),
-    INDEX idx_students_major (major)
+    INDEX idx_students_major (major),
+    INDEX idx_students_class (class_name)
 ) ENGINE=InnoDB;
+
+-- Neu bang students da ton tai tu truoc (chua co cot class_name) thi tu dong them cot.
+-- Chay lai file nay nhieu lan van an toan (chi them khi cot chua co).
+SET @has_class := (SELECT COUNT(*) FROM information_schema.COLUMNS
+                   WHERE TABLE_SCHEMA = 'student_warehouse'
+                     AND TABLE_NAME = 'students' AND COLUMN_NAME = 'class_name');
+SET @ddl := IF(@has_class = 0,
+  'ALTER TABLE students ADD COLUMN class_name VARCHAR(30) NULL AFTER gender, ADD INDEX idx_students_class (class_name)',
+  'SELECT 1');
+PREPARE stmt FROM @ddl;
+EXECUTE stmt;
+DEALLOCATE PREPARE stmt;
 
 -- Bang giao dich hoc phi, lay tu payment_source.payment_transactions
 CREATE TABLE IF NOT EXISTS payments (

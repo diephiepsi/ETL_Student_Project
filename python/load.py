@@ -40,14 +40,15 @@ def load_to_warehouse(
         # 1. UPSERT bảng students
         sql_students = """
             INSERT INTO students (
-                student_id, full_name, date_of_birth, gender,
+                student_id, full_name, date_of_birth, gender, class_name,
                 email, phone, address, major, enrollment_date, source_file
             )
-            VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s)
+            VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)
             ON DUPLICATE KEY UPDATE
                 full_name = VALUES(full_name),
                 date_of_birth = VALUES(date_of_birth),
                 gender = VALUES(gender),
+                class_name = VALUES(class_name),
                 email = VALUES(email),
                 phone = VALUES(phone),
                 address = VALUES(address),
@@ -64,6 +65,7 @@ def load_to_warehouse(
                     "full_name",
                     "date_of_birth",
                     "gender",
+                    "class_name",
                     "email",
                     "phone",
                     "address",
